@@ -37,19 +37,24 @@ function holds(shape: ApiShape, matches: (shape: ApiShape) => boolean, seen = ne
 
 const isCapability = (shape: ApiShape) => shape.kind === "stub" || shape.kind === "function";
 
-/** The call the binding queues as an action instead of making it. */
-const QUEUED = ["writeWorkspace"];
+/** The calls the binding queues as actions instead of making them. */
+const QUEUED = [
+  "addIssueReportEntry", "claimIssueReport", "releaseIssueReport", "setIssueReportStatus",
+  "writeWorkspace",
+];
 
 describe("AdminBinding", () => {
-  test("is the Admin API's nine reads and a queued call, reaching the two views and nothing else", () => {
+  test("is the Admin API's thirteen reads and five queued calls, reaching the two views and nothing else", () => {
     const methods = (service: string) => schema.services[service]!.methods.map((method) => method.name);
     expect(schema.entry).toBe("AdminBinding");
     expect(Object.keys(schema.services).toSorted())
       .toEqual(["AdminBinding", "AdminUserView", "AdminWorkspaceView"]);
     expect(methods("AdminBinding")).toEqual([
-      "getAdminAuditStats", "getContentAccessRequest", "getSettings", "inspectUser",
-      "inspectWorkspace", "listAdminAudit", "listContentAccessRequests", "listUsers",
-      "listWorkspaces", "writeWorkspace",
+      "addIssueReportEntry", "claimIssueReport", "getAdminAuditStats", "getContentAccessRequest",
+      "getIssueReport", "getSettings", "inspectUser", "inspectWorkspace", "listAdminAudit",
+      "listContentAccessRequests", "listIssueReports", "listUsers", "listWorkspaces",
+      "readIssueReportImage", "releaseIssueReport", "setIssueReportStatus", "whoami",
+      "writeWorkspace",
     ]);
     expect(methods("AdminWorkspaceView")).toEqual([
       "describe", "getChat", "getChatState", "getCommitLog", "getDiagnostics", "listActions",
@@ -77,7 +82,9 @@ describe("AdminBinding", () => {
     for (const name of QUEUED) {
       const method = schema.services.AdminBinding!.methods.find((candidate) => candidate.name === name)!;
       const declared = api.methods.find((candidate) => candidate.name === name)!;
-      expect(method.params, name).toEqual(declared.params);
+      // A claim through the connection takes no report over, so it takes no options.
+      expect(method.params, name).toEqual(
+          name === "claimIssueReport" ? declared.params.slice(0, 1) : declared.params);
       expect(method.returns, name).toEqual({ kind: "void" });
       expect(method.doc, name).not.toEqual(declared.doc);
     }
