@@ -768,7 +768,7 @@ async function queueChatMessage(
   ctx: ChatContext,
   spaceName: string,
   text: string,
-  { threadName, recipients }: { threadName?: string; recipients?: string[] } = {},
+  { threadName, recipients, replyToMessage }: { threadName?: string; recipients?: string[]; replyToMessage?: string } = {},
 ): Promise<ChatMessageInfo> {
   // On a Chat bot connection the approver sees, and Google is sent, the gadget's signature line too.
   const body = ctx.app
@@ -792,6 +792,7 @@ async function queueChatMessage(
     startsThread: threadName === undefined && info.supportsThreads,
     requestId: crypto.randomUUID(),
     ...(recipients ? { recipients } : {}),
+    ...(ctx.app && replyToMessage !== undefined ? { replyToMessage } : {}),
     submittedAt: Date.now(),
   };
   const recipient = await describeConversation(ctx.api, info, ctx.self.id);
@@ -1342,8 +1343,11 @@ class ChatMessageImpl extends ChatRpcTarget implements ChatMessage {
       throw new Error(
         "This conversation does not support threaded replies; send a new message instead.");
     }
-    return postedEntry(this.ctx,
-      await queueChatMessage(this.ctx, info.spaceId, text, { threadName: info.threadId }));
+    // A reply to a question asked of the app settles that question's note alone.
+    return postedEntry(this.ctx, await queueChatMessage(this.ctx, info.spaceId, text, {
+      threadName: info.threadId,
+      ...(pendingMessageActionId(info.id) === undefined ? { replyToMessage: info.id } : {}),
+    }));
   }
 
   async edit(text: string): Promise<void> {
@@ -1986,6 +1990,13 @@ export class GoogleChatGatekeeperImpl
         }
         store.setSentMessage(actionId, created);
         store.rebaseEdits(spaceName, created.id, action.text, created.formattedText);
+        // Its time, when Google gave one, and when the gadget queued it, tell the questions it
+        // answered from those asked since.
+        if (app) {
+          await this.#settleNotes(spaceName, threadName, action.replyToMessage, {
+            outcome: "answered", replyTime: created.createdAt.valueOf() || undefined, before: action.submittedAt,
+          });
+        }
         return { type: "sentMessage", messageName: created.id };
       }
       case "updateMessage": {
@@ -2051,9 +2062,48 @@ export class GoogleChatGatekeeperImpl
     // Later actions in the same conversation were written against a simulation that included
     // this one, so the gadget has to start again.
     const restart = store.listForSpace(chatActionSpaceName(action)).some(entry => entry.id > actionId);
-    if (action.type === "sendMessage" && store.wasAttempted(actionId)) store.markWithdrawnAttempt(actionId);
+    const attempted = action.type === "sendMessage" && store.wasAttempted(actionId);
+    if (attempted) store.markWithdrawnAttempt(actionId);
     store.remove(actionId);
+    if (this.ctx.props.app && action.type === "sendMessage") {
+      const threadName = action.threadName === undefined ? undefined : store.threadName(action.threadName);
+      // A question asked after the gadget queued this post is not one it was denied for.
+      await this.#settleNotes(action.spaceName, threadName, action.replyToMessage, attempted
+        ? { outcome: "withdrawn", messageName: `${action.spaceName}/messages/${clientMessageId(action)}`,
+            before: action.submittedAt }
+        : { outcome: "declined", before: action.submittedAt });
+    }
     return restart ? { restart } : undefined;
+  }
+
+  /**
+   * Tell the conversation's driver that a post of this Chat bot connection's, queued at `before`
+   * in `threadName` (undefined outside a thread), replying to `messageId` when a reply to one, was
+   * sent at `replyTime`, or denied, perhaps after an attempt that may have sent it as
+   * `messageName`, so that it updates what it told the askers of the questions it answers there
+   * (see ChatHookDriver.answered()). Best effort: the post's outcome stands either way.
+   */
+  async #settleNotes(spaceName: string, threadName: string | undefined, messageId: string | undefined, settlement:
+                       | { outcome: "answered"; replyTime?: number; before: number }
+                       | { outcome: "declined"; before: number }
+                       | { outcome: "withdrawn"; messageName: string; before: number }): Promise<void> {
+    try {
+      const driver = this.ctx.exports.ChatHookDriver.getByName(spaceName);
+      const connectionId = this.#connectionId();
+      switch (settlement.outcome) {
+        case "answered":
+          await driver.answered(connectionId, threadName, settlement.replyTime, settlement.before, messageId);
+          break;
+        case "declined":
+          await driver.declined(connectionId, threadName, settlement.before, messageId);
+          break;
+        case "withdrawn":
+          await driver.withdrawn(connectionId, threadName, settlement.messageName, settlement.before, messageId);
+          break;
+      }
+    } catch (error) {
+      logger.warn("failed to update the Chat app's notes on a question", { event: "chat.app.note.failed", error });
+    }
   }
 
   async revertAction(actionId: number): Promise<RevertResult> {
