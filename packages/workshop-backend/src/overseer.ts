@@ -12316,18 +12316,20 @@ class OverseerImpl implements AgentHooks {
   // access comes back unverified and truthy. #resumeAgent relies on this to hold a resumed turn's
   // initiator to build access. `configureCb` is forwarded to ensureObserver to prompt for
   // unconfigured account choices; without it, verification is non-interactive and an unconfigured
-  // binding denies access.
+  // binding denies access. `useOnly` admits a "build" collaborator to that "use" shell, unverified
+  // alike (see AuthenticatedApi.openGadget()).
   async authorizeCollaborator(
       profileId: string,
       clientUser: DurableObjectStub<UserDurableObject>,
       opts: {
         configureCb?: RpcStub<ObserverConfigCallback>;
         requireBuild?: boolean;
+        useOnly?: boolean;
       } = {}): Promise<CollaboratorAccess | null> {
     let sharing = await this.getSharingManager();
     let access = sharing.getEffectiveAccess(profileId);
     if (!access || (opts.requireBuild && access.role !== "build")) return null;
-    if (access.role !== "build") return access;
+    if (access.role !== "build" || opts.useOnly) return access;
 
     // A session-to-be counts as a session for its role from the moment its role is resolved:
     // verification can park indefinitely on collaborator-controlled awaits (the account-
@@ -12359,7 +12361,7 @@ class OverseerImpl implements AgentHooks {
     return accessIncludesLiveGadget(access, gadgetId) ? "live" : "view";
   }
 
-  // The gate a "use" collaborator passes to get gadget `gadgetId` (UseOverseerInterface.getGadget):
+  // The gate a "use" session passes to get gadget `gadgetId` (UseOverseerInterface.getGadget):
   // confirm they may open it live (see gadgetOpenMode), then verify them as an observer of what
   // that one gadget reaches. Returns false for no live access, so the caller can deny without
   // revealing whether the gadget exists; verification failures throw. A failure denies only this
@@ -13067,11 +13069,13 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * `notifyClosed` should be invoked when the return `Overseer` stub is disposed, which is used
    * by AuthenticatedApiImpl.#openWorkspaceInternal() to detect Durable Object disconnects.
+   * `onlyGadget` is set for AuthenticatedApi.openGadget(), to the gadget it opens.
    */
   async open(userId: string, profileId: string,
              notifyClosed: NativeRpcStub<() => void>,
              shareKey?: string,
-             configureObservers?: RpcStub<ObserverConfigCallback>): Promise<Overseer> {
+             configureObservers?: RpcStub<ObserverConfigCallback>,
+             onlyGadget?: WorkpieceId): Promise<Overseer> {
     if (this.impl.storage.deleting.get()) {
       throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
     }
@@ -13161,14 +13165,15 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       // then verify a "build" collaborator may observe everything this Gadget has read through its
       // in-scope gatekeepers, configuring their connected accounts if needed. Observer
       // verification runs only after valid access is confirmed, so it never reveals gatekeeper or
-      // resource metadata to an unauthorized user. A "use" collaborator is verified for each
-      // gadget they get instead (see UseOverseerInterface.getGadget).
+      // resource metadata to an unauthorized user. A "use" session -- a "use" collaborator's, or
+      // any collaborator's from openGadget() -- is verified for each gadget it gets instead (see
+      // UseOverseerInterface.getGadget).
       //
       // An unauthorized caller (no effective access -- never had any, or was removed) gets a
       // distinct denial without workspace metadata. A removed collaborator who reconnects after
       // their session is force-restarted lands here and sees the terminal access-denied page.
-      let effectiveAccess = await this.impl.authorizeCollaborator(
-          profileId, clientUser, {configureCb: configureObservers});
+      let effectiveAccess = await this.impl.authorizeCollaborator(profileId, clientUser,
+          {configureCb: configureObservers, useOnly: onlyGadget !== undefined});
       if (!effectiveAccess) {
         throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
       }
@@ -13269,10 +13274,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       source: shareKey ? "share_key" : "direct",
     });
 
-    if (access.role === "use") {
-      // "use" collaborators get a restricted capability exposing only the UIs of their gadgets.
+    if (access.role === "use" || (onlyGadget !== undefined && !isOwner)) {
+      // "use" sessions get a restricted capability exposing only the UIs of the gadgets they hold.
       return new UseOverseerInterface(
-          this.impl, profileId, userId, notifyClosed.dup(), access);
+          this.impl, profileId, userId, notifyClosed.dup(), access, onlyGadget);
     }
 
     return new OverseerClientInterface(
@@ -15539,7 +15544,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 }
 
-// Restricted capability handed to "use"-role collaborators. It implements the full `Overseer`
+// Restricted capability for "use" sessions: a "use" collaborator's, or any collaborator's from
+// AuthenticatedApi.openGadget(). It implements the full `Overseer`
 // interface but permits only the handful of methods needed to render and interact with the
 // deployed UIs of the gadgets their access includes: getMetadata() (restricted to
 // id/title/owner), a restricted subscribeToMetadata(), subscribeToPresence(),
@@ -15557,7 +15563,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 //
 // Opening this verifies nothing: none of what it exposes is anything a gadget has read. `access`
 // is the collaborator's effective access as of then, which only decides what is listed (getGadget
-// re-reads it); narrowing anyone's access restarts the workspace, ending this session.
+// re-reads it); narrowing anyone's access restarts the workspace, ending this session. A session
+// from openGadget() lists and opens (live or as a snapshot) only `onlyGadget`, and lists it only
+// if `access` includes it.
 //
 // Default-deny is enforced at compile time: because this class `implements Overseer`, adding any
 // new method to the interface will fail to compile here until a developer consciously decides
@@ -15568,13 +15576,18 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
               private clientProfileId: string,
               private clientUserId: string,
               private notifyClosed: NativeRpcStub<() => void>,
-              private access: CollaboratorAccess) {
+              private access: CollaboratorAccess,
+              private onlyGadget?: WorkpieceId) {
     super();
     this.#leaveSession = this.impl.joinSession({kind: "use", profileId: this.clientProfileId});
     this.#leavePresence = joinSessionPresence(
         this.impl, this.clientProfileId, "use",
         () => retryOnDoReset(() => this.#clientUser.whoami(), this.impl.logger));
     this.#leaveOutputsFanout = this.impl.joinOutputsFanout(this.clientUserId);
+    this.#listed = onlyGadget === undefined ? access : {
+      role: "use",
+      gadgetIds: accessIncludesGadget(access, onlyGadget) ? [onlyGadget] : [],
+    };
   }
 
   // Fresh stub per call; see OverseerClientInterface.#clientUser.
@@ -15589,6 +15602,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
         this.impl.users.get(this.impl.users.idFromString(this.clientUserId)));
   }
 
+  #listed: CollaboratorAccess;
   #leaveSession: () => void;
   #leavePresence: () => void;
   #leaveOutputsFanout: () => void;
@@ -15686,16 +15700,23 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // readable only through the build-only commit reads).
   async subscribeToWorkpieces(subscriber: RpcStub<WorkpiecesSubscriber>): Promise<RpcStub<{}>> {
     return this.#subscriptionLease(
-        this.impl.subscribeToWorkpieces(subscriber, false, this.access));
+        this.impl.subscribeToWorkpieces(subscriber, false, this.#listed));
+  }
+
+  // Whether this session may open gadget `id` at all: an openGadget() session only its own. Any
+  // other is refused exactly like one that doesn't exist, so the refusal reveals nothing.
+  #inScope(id: WorkpieceId): boolean {
+    return this.onlyGadget === undefined || id === this.onlyGadget;
   }
 
   // Verifies the collaborator for this one gadget (see OverseerImpl.authorizeGadget) before
-  // handing it over. A gadget their access does not include is refused exactly like one that
-  // doesn't exist, so the refusal reveals nothing about the workspace.
+  // handing it over. A gadget their access does not include, or one out of scope (#inScope), is
+  // refused exactly like one that doesn't exist, so the refusal reveals nothing about the
+  // workspace.
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
     let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
-    if (!await this.impl.authorizeGadget(
+    if (!this.#inScope(id) || !await this.impl.authorizeGadget(
         this.clientProfileId, clientUser, id, configureObservers)) {
       throw new Error(`No such gadget: ${id}`);
     }
@@ -15705,7 +15726,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   }
 
   async isViewOnly(id: WorkpieceId): Promise<boolean> {
-    let mode = await this.impl.gadgetOpenMode(this.clientProfileId, id);
+    let mode = this.#inScope(id) ? await this.impl.gadgetOpenMode(this.clientProfileId, id) : null;
     if (!mode) throw new Error(`No such gadget: ${id}`);
     return mode === "view";
   }
@@ -15717,7 +15738,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async getGadgetSnapshot(id: WorkpieceId): Promise<RpcStub<GadgetSnapshotClient>> {
     await this.impl.requireSnapshotSharing();
     let mayOpen = async () => await this.impl.gadgetOpenMode(this.clientProfileId, id) === "view";
-    if (!await mayOpen()) throw new Error(`No such gadget: ${id}`);
+    if (!this.#inScope(id) || !await mayOpen()) throw new Error(`No such gadget: ${id}`);
     // @ts-expect-error An RpcTarget implementing the interface works in place of a stub, but the
     //     type system doesn't know this.
     return new GadgetSnapshotClientImpl(
@@ -16608,13 +16629,13 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
   }
 }
 
-// Restricted GadgetClient handed to "use"-role collaborators: it permits only what is needed to
+// Restricted GadgetClient handed to "use" sessions: it permits only what is needed to
 // render and interact with the gadget's deployed UI, mainline-only. Like UseOverseerInterface,
 // `implements GadgetClient` enforces default-deny at compile time: any new GadgetClient method
 // fails to compile here until a developer decides whether "use" callers may invoke it.
 @validateRpc()
 class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
-  // Only ever minted for "use" collaborators, so it always counts toward #hasCollaboratorSession,
+  // Only ever minted in "use" sessions, so it always counts toward #hasCollaboratorSession,
   // as a session holding this gadget: a client can dispose their UseOverseerInterface while
   // retaining this, and a retained capability that escaped the count would let a scope widening
   // find no session to sever.

@@ -559,6 +559,73 @@ it.concurrent("a collaborator granted one gadget is listed, verified, and revoke
   expect(reopened).toEqual({ listed: [b], a: `No such gadget: ${a}` });
 });
 
+it.concurrent("openGadget opens one gadget alone, verified for it rather than the workspace",
+    async () => {
+  using publicApi = connect(harness.url);
+  using ws = await newWorkspace(publicApi);
+  const url = freshThingUrl("open-gadget");
+  await reportSubresources(url);
+  using reporting = await ws.overseer.newGatekeeper(ws.account.id, url);
+  if (!reporting) throw new Error("Failed to create the reporting connection");
+  const connectionId = await reporting.getId();
+  using reader = await newReadingGadget(ws, connectionId, "Reader", "READER");
+  using ownerReader = await reader.connectToGadget() as RpcStub<ReadingGadget>;
+  await expect(ownerReader.read("secret")).resolves.toEqual({ value: 42, subresource: "secret" });
+  const readerId = await reader.getId();
+  using page = await ws.overseer.createGadget("Static Page", undefined, "STATIC_PAGE");
+  const pageId = await page.getId();
+
+  // Given the page, then the workspace, whose history holds what the member can't read.
+  using member = await addCollaborator(ws, { gadgetId: pageId });
+  await ws.overseer.addCollaborator(member.name, "workspace");
+  await setSubresourceAccess(member.label, url, "secret", false);
+  expect((await collaboratorOpens(member, ws.gadgetId)).error?.message).toContain(DENIED);
+
+  // Opening verifies nothing, and the page reaches no connection, so neither prompts.
+  const recorder = new ObserverConfigRecorder();
+  using callback = stubFor(recorder);
+  using shell = await member.api.openGadget(ws.gadgetId, pageId);
+  expect(await shell.getMetadata()).toMatchObject({ role: "use" });
+  const listed = new WorkpieceRecorder();
+  using listedStub = stubFor(listed);
+  using _listed = await shell.subscribeToWorkpieces(listedStub);
+  await listed.loaded;
+  expect([...listed.summaries.keys()]).toEqual([pageId]);
+  using memberPage = await shell.getGadget(pageId, callback);
+  await expect(memberPage.getTitle()).resolves.toBe("Static Page");
+  expect(recorder.calls).toEqual([]);
+
+  // The rest of the workspace stays out of reach of that session, however much they hold.
+  await expect(shell.getGadget(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
+
+  // Each gadget opened so is still verified: the reader's history holds "secret".
+  using readerShell = await member.api.openGadget(ws.gadgetId, readerId);
+  using readerCallback = stubFor(
+      new ObserverConfigRecorder().alwaysChoose(member.account.id, MAX_OBSERVER_PROMPTS));
+  await expect(readerShell.getGadget(readerId, readerCallback)).rejects.toThrow(DENIED);
+
+  // A gadget the collaborator doesn't hold opens as nothing: not listed, refused as missing.
+  using viewer = await addCollaborator(ws, { gadgetId: pageId });
+  using unheld = await viewer.api.openGadget(ws.gadgetId, readerId);
+  const unlisted = new WorkpieceRecorder();
+  using unlistedStub = stubFor(unlisted);
+  using _unlisted = await unheld.subscribeToWorkpieces(unlistedStub);
+  await unlisted.loaded;
+  expect([...unlisted.summaries.keys()]).toEqual([]);
+  await expect(unheld.getGadget(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
+
+  // Snapshots are scoped alike: given a view of the reader too, the page's session still opens
+  // nothing else, while the reader's own opens its snapshot.
+  await ws.overseer.addCollaborator(viewer.name, { gadgetId: readerId, mode: "view" });
+  using pageShell = await viewer.api.openGadget(ws.gadgetId, pageId);
+  await expect(pageShell.isViewOnly(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
+  await expect(pageShell.getGadgetSnapshot(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
+  using readerView = await viewer.api.openGadget(ws.gadgetId, readerId);
+  await expect(readerView.isViewOnly(readerId)).resolves.toBe(true);
+  using snapshot = await readerView.getGadgetSnapshot(readerId);
+  await expect(snapshot.getTitle()).resolves.toBe("Reader");
+});
+
 interface HookGadget extends RpcTarget {
   watch(key: string): Promise<void>;
   deliveredValues(): Promise<number[]>;
