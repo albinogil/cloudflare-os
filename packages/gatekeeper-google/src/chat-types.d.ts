@@ -464,6 +464,14 @@ export interface ChatSession extends RpcTarget {
 /**
  * A session bound to one Google Chat space, group chat, or direct message: its messages,
  * threads, and members. Call `post()` to send a new message to it.
+ *
+ * A Chat bot connection (binding suggested as `GOOGLE_CHAT_BOT`) is also a `ChatSpace`. There,
+ * `subscribeNewMessages()` delivers only messages that @mention the Cloudflare OS app (or are sent
+ * to it in its direct message) and are addressed to this gadget, from anyone in the conversation;
+ * `post()` and `message.reply()` send as the app with a first line naming the gadget;
+ * `includeOwnMessages`, `edit()` and reactions are not available. Answer with `message.reply()`
+ * where `info.threadId` is set and `conversation.post()` otherwise. Reads use the connecting
+ * person's own access.
  */
 export interface ChatSpace extends RpcTarget {
   /**
