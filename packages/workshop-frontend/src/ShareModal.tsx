@@ -56,11 +56,14 @@ function holdsOnlyView(access: CollaboratorAccess, gadgetId: WorkpieceId): boole
   return access.role === 'use' && access.viewOnly?.includes(gadgetId) === true
 }
 
-// Where a recipient lands: the workspace, opened on the shared gadget if there is one. A share
-// link carries its key in the fragment, which browsers never send to a server.
+// Where a recipient lands: the workspace, or the shared gadget alone, which a link to it keeps
+// opening whatever wider access they are given later. A share link carries its key in the
+// fragment, which browsers never send to a server.
 function destinationUrl(workspaceId: string, gadgetId: WorkpieceId | undefined, key?: string): string {
-  const url = new URL(`/workspace/${workspaceId}`, window.location.origin)
-  if (gadgetId !== undefined) url.searchParams.set('w', String(gadgetId))
+  const path = gadgetId === undefined
+    ? `/workspace/${workspaceId}`
+    : `/workspace/${workspaceId}/gadget/${gadgetId}`
+  const url = new URL(path, window.location.origin)
   if (key !== undefined) url.hash = `share=${key}`
   return url.href
 }

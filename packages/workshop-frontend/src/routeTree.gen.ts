@@ -26,6 +26,7 @@ import { Route as ConnectHandoffRouteImport } from './routes/connect.handoff'
 import { Route as GadgetIdRouteImport } from './routes/gadget.$id'
 import { Route as WorkspaceIdRouteImport } from './routes/workspace.$id'
 import { Route as GatekeepersAppIdSplatRouteImport } from './routes/gatekeepers_.$appId.$'
+import { Route as WorkspaceIdGadgetGadgetIdRouteImport } from './routes/workspace.$id_.gadget.$gadgetId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -112,6 +113,12 @@ const GatekeepersAppIdSplatRoute = GatekeepersAppIdSplatRouteImport.update({
   path: '/gatekeepers/$appId/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const WorkspaceIdGadgetGadgetIdRoute =
+  WorkspaceIdGadgetGadgetIdRouteImport.update({
+    id: '/workspace/$id_/gadget/$gadgetId',
+    path: '/workspace/$id/gadget/$gadgetId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -131,6 +138,7 @@ export interface FileRoutesByFullPath {
   '/gadget/$id': typeof GadgetIdRoute
   '/workspace/$id': typeof WorkspaceIdRoute
   '/gatekeepers/$appId/$': typeof GatekeepersAppIdSplatRoute
+  '/workspace/$id/gadget/$gadgetId': typeof WorkspaceIdGadgetGadgetIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -150,6 +158,7 @@ export interface FileRoutesByTo {
   '/gadget/$id': typeof GadgetIdRoute
   '/workspace/$id': typeof WorkspaceIdRoute
   '/gatekeepers/$appId/$': typeof GatekeepersAppIdSplatRoute
+  '/workspace/$id/gadget/$gadgetId': typeof WorkspaceIdGadgetGadgetIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -170,6 +179,7 @@ export interface FileRoutesById {
   '/gadget/$id': typeof GadgetIdRoute
   '/workspace/$id': typeof WorkspaceIdRoute
   '/gatekeepers_/$appId/$': typeof GatekeepersAppIdSplatRoute
+  '/workspace/$id_/gadget/$gadgetId': typeof WorkspaceIdGadgetGadgetIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -191,6 +201,7 @@ export interface FileRouteTypes {
     | '/gadget/$id'
     | '/workspace/$id'
     | '/gatekeepers/$appId/$'
+    | '/workspace/$id/gadget/$gadgetId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -210,6 +221,7 @@ export interface FileRouteTypes {
     | '/gadget/$id'
     | '/workspace/$id'
     | '/gatekeepers/$appId/$'
+    | '/workspace/$id/gadget/$gadgetId'
   id:
     | '__root__'
     | '/'
@@ -229,6 +241,7 @@ export interface FileRouteTypes {
     | '/gadget/$id'
     | '/workspace/$id'
     | '/gatekeepers_/$appId/$'
+    | '/workspace/$id_/gadget/$gadgetId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -249,6 +262,7 @@ export interface RootRouteChildren {
   GadgetIdRoute: typeof GadgetIdRoute
   WorkspaceIdRoute: typeof WorkspaceIdRoute
   GatekeepersAppIdSplatRoute: typeof GatekeepersAppIdSplatRoute
+  WorkspaceIdGadgetGadgetIdRoute: typeof WorkspaceIdGadgetGadgetIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -372,6 +386,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GatekeepersAppIdSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/workspace/$id_/gadget/$gadgetId': {
+      id: '/workspace/$id_/gadget/$gadgetId'
+      path: '/workspace/$id/gadget/$gadgetId'
+      fullPath: '/workspace/$id/gadget/$gadgetId'
+      preLoaderRoute: typeof WorkspaceIdGadgetGadgetIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -393,6 +414,7 @@ const rootRouteChildren: RootRouteChildren = {
   GadgetIdRoute: GadgetIdRoute,
   WorkspaceIdRoute: WorkspaceIdRoute,
   GatekeepersAppIdSplatRoute: GatekeepersAppIdSplatRoute,
+  WorkspaceIdGadgetGadgetIdRoute: WorkspaceIdGadgetGadgetIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

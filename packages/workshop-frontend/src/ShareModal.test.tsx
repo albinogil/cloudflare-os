@@ -141,7 +141,7 @@ const METADATA = { id: 'trip-planner', title: 'Trip planner' } as WorkspaceMetad
 const WORKSPACE_URL = `${window.location.origin}/workspace/trip-planner`
 // Gadget id 0 catches code that tests the id for truthiness instead of presence.
 const GADGET_TARGET: ShareTarget = { kind: 'gadget', gadgetId: 0, title: 'Itinerary' }
-const GADGET_URL = `${WORKSPACE_URL}?w=0`
+const GADGET_URL = `${WORKSPACE_URL}/gadget/0`
 
 const CURRENT_USER: AiChatAuthorInfo = { type: 'user', id: 'dan@cloudflare.com', name: 'Dan' }
 
