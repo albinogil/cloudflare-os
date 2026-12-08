@@ -276,6 +276,8 @@ export type ChatSpaceRaw = {
   createTime?: string;
   lastActiveTime?: string;
   membershipCount?: { joinedDirectHumanUserCount?: number };
+  /** Whether people outside the space's Google Workspace organization may join it. */
+  externalUserAllowed?: boolean;
 };
 
 export type ChatEmojiRaw = {
@@ -302,6 +304,8 @@ export type ChatMessageRaw = {
   text?: string;
   /** `text` in Chat's markup: `<url|label>` links, `<users/{id}>` mentions, `*bold*` and so on. */
   formattedText?: string;
+  /** `text` without the mentions of the Chat app it was sent to, set on events for that app. */
+  argumentText?: string;
   thread?: { name?: string };
   space?: { name?: string };
   attachment?: ChatAttachmentRaw[];
@@ -735,9 +739,12 @@ export class ChatApi {
   }
 
   async getSpace(spaceName: string): Promise<ChatSpaceInfo> {
+    return chatSpaceInfoFromRaw(await this.getRawSpace(spaceName));
+  }
+
+  async getRawSpace(spaceName: string): Promise<ChatSpaceRaw> {
     const spaceId = chatSpaceId(spaceName);
-    return chatSpaceInfoFromRaw(
-      await this.#request<ChatSpaceRaw>("spaces.get", `/spaces/${spaceId}`));
+    return await this.#request<ChatSpaceRaw>("spaces.get", `/spaces/${spaceId}`);
   }
 
   /** Returns null when the connected user has no direct message with `user`. */
@@ -960,6 +967,19 @@ export class ChatApi {
     message: { text: string; threadName?: string },
     options: { requestId?: string; messageId?: string } = {},
   ): Promise<ChatMessageInfo> {
+    return chatMessageInfoFromRaw(await this.createRawMessage(spaceName, message, options));
+  }
+
+  /**
+   * `createMessage`, answering with the message as Google returned it. Only a Chat app may set
+   * `privateMessageViewer` (`users/{id}`), which shows the message to that person alone; such a
+   * message has no `ChatMessageInfo`.
+   */
+  async createRawMessage(
+    spaceName: string,
+    message: { text: string; threadName?: string; privateMessageViewer?: string },
+    options: { requestId?: string; messageId?: string } = {},
+  ): Promise<ChatMessageRaw> {
     const spaceId = chatSpaceId(spaceName);
     const params = new URLSearchParams();
     if (options.requestId) params.set("requestId", options.requestId);
@@ -977,10 +997,13 @@ export class ChatApi {
       }
       body.thread = { name: `spaces/${threadSpaceId}/threads/${threadId}` };
     }
-    return chatMessageInfoFromRaw(await this.#request<ChatMessageRaw>(
+    if (message.privateMessageViewer !== undefined) {
+      body.privateMessageViewer = { name: message.privateMessageViewer };
+    }
+    return await this.#request<ChatMessageRaw>(
       "messages.create",
       `/spaces/${spaceId}/messages${query ? `?${query}` : ""}`,
-      { method: "POST", body: JSON.stringify(body), idempotent: options.requestId !== undefined }));
+      { method: "POST", body: JSON.stringify(body), idempotent: options.requestId !== undefined });
   }
 
   /** Returns the text as Chat stored it, in the `formattedText` form a later read compares against. */
