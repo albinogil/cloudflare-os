@@ -31,6 +31,12 @@ const TASKS_REQUEST_TIMEOUT_MS = 30_000;
 
 const CALENDAR_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RESOURCE_ID_RE = /^[^\s/?#]{1,256}$/;
+// Google's reasons for a 403 that limited a request rather than refused it: the user's rate, or
+// the project's daily quota.
+const RATE_LIMIT_REASONS: ReadonlySet<string> = new Set([
+  "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded",
+  "RATE_LIMIT_EXCEEDED", "USER_RATE_LIMIT_EXCEEDED", "QUOTA_EXCEEDED", "DAILY_LIMIT_EXCEEDED",
+]);
 /**
  * Provider error carrying only HTTP status, operation name, canonical google.rpc status, and
  * ErrorInfo reason codes — never raw provider prose that could echo task titles or notes.
@@ -60,6 +66,15 @@ export class TasksApiError extends Error {
     return this.status === 403 && this.reasons.some(
       reason => reason === "SERVICE_DISABLED" || reason === "ACCESS_NOT_CONFIGURED",
     );
+  }
+
+  /**
+   * Whether this is a 403 Google gave for a rate or quota limit rather than a refusal: like any
+   * 403, it never applied, but it may succeed later. (A 429 stays ambiguous for a write; see
+   * `auth-retry.ts`.)
+   */
+  get isRateLimited(): boolean {
+    return this.status === 403 && this.reasons.some(reason => RATE_LIMIT_REASONS.has(reason));
   }
 }
 

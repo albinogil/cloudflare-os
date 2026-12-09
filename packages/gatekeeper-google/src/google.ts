@@ -991,7 +991,11 @@ export class UserAccount extends DurableObject<Env> {
         let token = await getTasksObserverToken();
         let probe = async () => {
           let { sub } = await getGoogleAccountProfile(async () => token);
-          await new GoogleTasksApi(async () => token).listTaskLists({ maxResults: 1 });
+          // Another Google account can never read these tasks, so only the owner's own needs the
+          // Tasks probe: an outage there must not hold up a denial UserInfo already settles.
+          if (missing.some(subresource => tasksOwners.get(subresource) === sub)) {
+            await new GoogleTasksApi(async () => token).listTaskLists({ maxResults: 1 });
+          }
           return sub;
         };
         let sub: string;
@@ -1711,12 +1715,7 @@ async function hasChatAccess(api: ChatApi, spaceName: string, members: boolean):
  * unreadable error body) that must propagate instead of poisoning the denial cache.
  */
 function isDefiniteTasksAccessDenial(error: TasksApiError): boolean {
-  if (error.isApiDisabled) return false;
-  const indeterminate = new Set([
-    "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded",
-    "RATE_LIMIT_EXCEEDED", "USER_RATE_LIMIT_EXCEEDED", "QUOTA_EXCEEDED",
-  ]);
-  if (error.reasons.some(reason => indeterminate.has(reason))) return false;
+  if (error.isApiDisabled || error.isRateLimited) return false;
   if (error.reasons.some(reason =>
     reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT" ||
     reason === "insufficientPermissions" ||
